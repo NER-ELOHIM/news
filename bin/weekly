@@ -96,7 +96,7 @@ if [[ "${1:-}" == "--preview" ]]; then
   # Saves the edition's data next to the HTML. Without it, any layout tweak
   # costs another model call to see the result — and the layout is the part you
   # touch ten times before it is right.
-  echo "$request" | "$root/bin/news" | "$root/bin/digest" --editor="$editor" --full --json > "$data"
+  echo "$request" | "$root/bin/news" | "$root/bin/digest" --editor="$editor" --full --json --no-archive > "$data"
   "$root/bin/digest" --de-json="$data" < /dev/null > "$out"
 
   echo "preview at $out" >&2
