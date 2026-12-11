@@ -1,0 +1,7 @@
+.git
+.github
+evals
+tests
+systemd
+scripts
+*.md

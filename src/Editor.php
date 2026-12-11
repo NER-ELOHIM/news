@@ -23,7 +23,7 @@ namespace Iode\News;
  * produce noticeably better copy than instructions in English asking for
  * Portuguese.
  */
-final class Editor
+final class Editor implements Curator
 {
     /** @var array<string,mixed>|null */
     private ?array $lastResponse = null;
@@ -264,21 +264,12 @@ final class Editor
             }
             $byTopic[$topic] = ($byTopic[$topic] ?? 0) + 1;
 
-            $articles[] = [
-                'topic' => $topic,
-                // With no blurb the index falls back to the title: a long
-                // line beats a hole in the first thing the reader sees.
-                'blurb' => trim((string) ($choice['blurb'] ?? '')) ?: trim((string) ($choice['title'] ?? '')),
-                'image' => (string) ($original['meta']['image'] ?? ''),
-                // The model's title is a Portuguese rewrite; the original is
-                // kept alongside because that is what matches the link.
-                'title' => trim((string) ($choice['title'] ?? '')) ?: (string) $original['title'],
-                'original_title' => (string) $original['title'],
-                'summary' => $summary,
-                'link' => (string) ($original['meta']['link'] ?? ''),
-                'feed' => (string) ($original['meta']['feed'] ?? ''),
-                'ts' => (string) ($original['ts'] ?? ''),
-            ];
+            $articles[] = Article::from(
+                $original,
+                trim((string) ($choice['title'] ?? '')),
+                trim((string) ($choice['blurb'] ?? '')),
+                $summary,
+            );
 
             if (count($articles) >= $this->editionCap) {
                 break;

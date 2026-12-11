@@ -33,6 +33,8 @@ use Iode\News\Editor;
 require __DIR__ . '/../src/Contract.php';
 require __DIR__ . '/../src/Catalog.php';
 require __DIR__ . '/../src/Claude.php';
+require __DIR__ . '/../src/Curator.php';
+require __DIR__ . '/../src/Article.php';
 require __DIR__ . '/../src/Editor.php';
 require __DIR__ . '/Scorers.php';
 require __DIR__ . '/Judge.php';
