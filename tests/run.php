@@ -25,6 +25,8 @@ require __DIR__ . '/../src/Article.php';
 require __DIR__ . '/../src/Editor.php';
 require __DIR__ . '/../src/PlainEditor.php';
 require __DIR__ . '/../src/Render.php';
+require __DIR__ . '/../src/Text.php';
+require __DIR__ . '/../src/Images.php';
 require __DIR__ . '/../src/Telegram.php';
 require __DIR__ . '/../src/Archive.php';
 require __DIR__ . '/../evals/Scorers.php';
@@ -385,7 +387,8 @@ check('the signature ignores accents, punctuation and word order', function () {
 // instead of a stand-in.
 
 /** @return array{0:string,1:callable} base e o encerrador */
-function subirFakeApi(?string $payload = null): array
+/** @param array<string,string> $extraEnv */
+function subirFakeApi(?string $payload = null, array $extraEnv = []): array
 {
     $porta = 0;
     for ($tentativa = 0; $tentativa < 20; $tentativa++) {
@@ -401,7 +404,7 @@ function subirFakeApi(?string $payload = null): array
         throw new \RuntimeException('no free port found');
     }
 
-    $env = $payload !== null ? ['IODE_FAKE_PAYLOAD' => $payload] : [];
+    $env = ($payload !== null ? ['IODE_FAKE_PAYLOAD' => $payload] : []) + $extraEnv;
     $descritores = [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']];
     $proc = proc_open(
         ['php', '-S', "127.0.0.1:$porta", '-t', __DIR__, __DIR__ . '/fake-api.php'],
@@ -633,10 +636,73 @@ check('the Telegram text fits the Bot API limit', function () {
     $msgs = Render::telegram($edicao, new \DateTimeImmutable('2026-09-07T08:00:00-03:00'));
     assertTrue(count($msgs) > 1, 'uma edição longa deveria ser fatiada');
     foreach ($msgs as $m) {
-        assertTrue(mb_strlen($m) <= Telegram::MAX_CHARS, 'mensagem de ' . mb_strlen($m) . ' passa do limite');
+        assertTrue(mb_strlen($m->text) <= Telegram::MAX_CHARS, 'mensagem de ' . mb_strlen($m->text) . ' passa do limite');
         // Fatiar no meio de uma tag produz HTML inválido e a API recusa tudo.
-        assertSame(substr_count($m, '<a href'), substr_count($m, '</a>'), 'âncora cortada ao meio');
+        assertSame(substr_count($m->text, '<a href'), substr_count($m->text, '</a>'), 'âncora cortada ao meio');
     }
+});
+
+check('Telegram: an article with an image becomes a photo with a caption, in reading order', function () {
+    $long = str_repeat('Uma frase com algum conteúdo relevante. ', 60);
+    $edition = ['intro' => '', 'articles' => [
+        ['topic' => 'markets', 'title' => 'Sem foto', 'summary' => 'Texto.', 'link' => 'https://a.org/1',
+         'feed' => 'https://a.org/feed', 'image' => ''],
+        ['topic' => 'markets', 'title' => 'Com <foto>', 'summary' => $long, 'link' => 'https://b.org/2',
+         'feed' => 'https://www.b.org/feed', 'image' => 'https://b.org/i.jpg'],
+        ['topic' => 'saas', 'title' => 'Depois', 'summary' => 'Fim.', 'link' => 'https://c.org/3',
+         'feed' => 'https://c.org/feed', 'image' => ''],
+    ]];
+    $msgs = Render::telegram($edition, new \DateTimeImmutable('2026-09-07T08:00:00-03:00'));
+    assertSame([null, 'https://b.org/i.jpg', null], array_map(fn ($m) => $m->photo, $msgs), 'order and kinds');
+    $caption = $msgs[1]->text;
+    assertTrue(mb_strlen(strip_tags($caption)) <= Telegram::MAX_CAPTION, 'caption over the limit');
+    assertTrue(str_contains($caption, '<a href="https://b.org/2">Com &lt;foto&gt;</a>'), 'escaped linked title');
+    assertTrue(str_contains($caption, 'b.org'), 'source domain');
+    assertTrue(str_contains($msgs[0]->text, 'Sem foto') && str_contains($msgs[2]->text, 'Depois'), 'text around');
+});
+
+check('Telegram: a refused photo falls back to text, and only the first message pings', function () {
+    $log = tempnam(sys_get_temp_dir(), 'tg');
+    [$base, $parar] = subirFakeApi(null, ['IODE_FAKE_LOG' => $log]);
+    try {
+        (new Telegram('T', '42', 5, $base))->send([
+            TelegramMessage::text('<b>Capa</b>'),
+            TelegramMessage::photo('https://x.org/quebrada.jpg', '<b>Legenda</b>'),
+            TelegramMessage::photo('https://x.org/boa.jpg', 'Outra'),
+        ]);
+        $calls = array_map(fn ($l) => json_decode($l, true), array_filter(explode("\n", (string) file_get_contents($log))));
+        assertSame(['sendMessage', 'sendPhoto', 'sendMessage', 'sendPhoto'], array_column($calls, 'method'), 'calls');
+        assertSame('<b>Legenda</b>', $calls[2]['params']['text'], 'fallback carries the caption');
+        assertSame(['0', '1', '1', '1'], array_column(array_column($calls, 'params'), 'disable_notification'), 'pings');
+    } finally {
+        $parar();
+        @unlink($log);
+    }
+});
+
+check('Images: og:image, then twitter:image, HTTPS only, entities decoded', function () {
+    assertSame('https://x.org/a.jpg?w=1&h=2', Images::fromHtml(
+        '<meta content="https://x.org/a.jpg?w=1&amp;h=2" property="og:image">'), 'og, content first');
+    assertSame('https://x.org/t.png', Images::fromHtml(
+        '<meta name="twitter:image" content="https://x.org/t.png">'), 'twitter fallback');
+    assertSame('', Images::fromHtml('<meta property="og:image" content="http://x.org/a.jpg">'), 'http refused');
+    assertSame('', Images::fromHtml('<p>no image</p>'), 'none');
+});
+
+check('Images: fills only what is missing, and a failed page changes nothing', function () {
+    $asked = [];
+    $images = new Images(function (array $urls) use (&$asked): array {
+        $asked = $urls;
+        return ['https://a.org/1' => '<meta property="og:image" content="https://a.org/og.jpg">',
+                'https://c.org/3' => new FetchError('timeout')];
+    });
+    $edition = $images->fill(['intro' => '', 'articles' => [
+        ['title' => 'A', 'link' => 'https://a.org/1', 'image' => ''],
+        ['title' => 'B', 'link' => 'https://b.org/2', 'image' => 'https://b.org/feed.jpg'],
+        ['title' => 'C', 'link' => 'https://c.org/3', 'image' => ''],
+    ]]);
+    assertSame(['https://a.org/1', 'https://c.org/3'], $asked, 'only articles without image are fetched');
+    assertSame(['https://a.org/og.jpg', 'https://b.org/feed.jpg', ''], array_column($edition['articles'], 'image'));
 });
 
 check('the email subject agrees in number', function () {
@@ -661,7 +727,7 @@ check('bin/digest builds an edition with no key and no model by default', functi
     $items = json_encode(['contract' => 1, 'items' => [['key' => 'a', 'kind' => 'article', 'title' => 'Título',
         'body' => 'Uma frase inteira, longa o bastante para virar resumo.', 'ts' => '2026-09-28T00:00:00Z',
         'meta' => ['topic' => 'saas', 'link' => 'https://x']]]]);
-    $cmd = sprintf('echo %s | env -u IODE_ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY IODE_NEWS_ARCHIVE=%s php %s --json --no-archive 2>/dev/null',
+    $cmd = sprintf('echo %s | env -u IODE_ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY IODE_NEWS_ARCHIVE=%s php %s --json --no-archive --no-images 2>/dev/null',
         escapeshellarg($items), escapeshellarg(tempArchive()), escapeshellarg(__DIR__ . '/../bin/digest'));
     exec($cmd, $out, $code);
     assertSame(0, $code, 'exit code');
@@ -680,7 +746,7 @@ function tempArchive(): string
 function digest(string $stdin, string $args, string $archive): array
 {
     $cmd = sprintf('echo %s | env -u IODE_ANTHROPIC_API_KEY IODE_NEWS_ARCHIVE=%s php %s %s 2>&1',
-        escapeshellarg($stdin), escapeshellarg($archive), escapeshellarg(__DIR__ . '/../bin/digest'), $args);
+        escapeshellarg($stdin), escapeshellarg($archive), escapeshellarg(__DIR__ . '/../bin/digest'), $args . ' --no-images');
     exec($cmd, $out, $code);
     return [$code, implode("\n", $out)];
 }

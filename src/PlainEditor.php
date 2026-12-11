@@ -53,29 +53,8 @@ final class PlainEditor implements Curator
         return ['intro' => '', 'articles' => $articles];
     }
 
-    /** Whole sentences up to the limit; one overlong sentence ends on a whole word. */
     private function summary(string $body): string
     {
-        $text = trim((string) preg_replace(['/\s+/u', self::BOILERPLATE], [' ', ''], $body));
-        if ($text === '') {
-            return '';
-        }
-
-        $summary = '';
-        foreach (preg_split('/(?<=[.!?])\s+/u', $text) ?: [] as $sentence) {
-            $candidate = $summary === '' ? $sentence : $summary . ' ' . $sentence;
-            if (mb_strlen($candidate) > $this->summaryChars) {
-                break;
-            }
-            $summary = $candidate;
-        }
-        if ($summary !== '') {
-            return $summary;
-        }
-
-        $cut = mb_substr($text, 0, $this->summaryChars - 1);
-        $space = mb_strrpos($cut, ' ');
-
-        return rtrim($space !== false ? mb_substr($cut, 0, $space) : $cut, ' ,;:') . '…';
+        return Text::fit((string) preg_replace(self::BOILERPLATE, '', $body), $this->summaryChars);
     }
 }
