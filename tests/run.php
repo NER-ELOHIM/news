@@ -20,7 +20,10 @@ require __DIR__ . '/../src/Feed.php';
 require __DIR__ . '/../src/Fetcher.php';
 require __DIR__ . '/../src/Prefilter.php';
 require __DIR__ . '/../src/Claude.php';
+require __DIR__ . '/../src/Curator.php';
+require __DIR__ . '/../src/Article.php';
 require __DIR__ . '/../src/Editor.php';
+require __DIR__ . '/../src/PlainEditor.php';
 require __DIR__ . '/../src/Render.php';
 require __DIR__ . '/../src/Telegram.php';
 require __DIR__ . '/../src/Archive.php';
@@ -517,6 +520,79 @@ check('an empty edition never calls the API', function () {
     assertSame('', $r['intro']);
 });
 
+// ── plain editor (no model, no cost) ─────────────────────────────────────────
+
+/** Bodies under 40 characters are placeholders to the plain editor; pad short test prose. */
+function plainItem(string $title, string $ts, string $topic, string $body): array
+{
+    if (trim($body) !== '' && $body !== 'Comments' && $body !== $title && mb_strlen($body) < 40) {
+        $body .= ' Com detalhe suficiente para virar matéria.';
+    }
+    $item = itemDeTeste($title, $ts, 'https://f.org/' . $topic, $topic, 'https://x.org/' . rawurlencode($title));
+    $item['body'] = $body;
+    return $item;
+}
+
+check('both editors are curators', function () {
+    assertTrue(in_array(Curator::class, class_implements(Editor::class), true), 'Editor');
+    assertTrue(in_array(Curator::class, class_implements(PlainEditor::class), true), 'PlainEditor');
+});
+
+check('plain editor: catalog order, newest first, caps enforced, no body no article', function () {
+    $topics = Catalog::topics();
+    [$first, $second] = [$topics[0], $topics[1]];
+    $edition = (new PlainEditor(3, 2))->edit([
+        plainItem('Velha', '2026-09-05T10:00:00-03:00', $first, 'Texto velho.'),
+        plainItem('Segunda', '2026-09-07T10:00:00-03:00', $second, 'Texto do segundo tema.'),
+        plainItem('Nova', '2026-09-07T10:00:00-03:00', $first, 'Texto novo.'),
+        plainItem('Meio', '2026-09-06T10:00:00-03:00', $first, 'Texto do meio.'),
+        plainItem('Vazia', '2026-09-07T11:00:00-03:00', $first, '   '),
+    ], new \DateTimeImmutable('2026-09-07T12:00:00-03:00'));
+
+    assertSame('', $edition['intro']);
+    assertSame(['Nova', 'Meio', 'Segunda'], array_column($edition['articles'], 'title'));
+});
+
+check('plain editor: summary is whole sentences, never cut mid-word', function () {
+    $body = 'Primeira frase curta. ' . str_repeat('Segunda frase bem mais longa que segue. ', 30);
+    $edition = (new PlainEditor(12, 2, 120))->edit(
+        [plainItem('A', '2026-09-07T10:00:00-03:00', Catalog::topics()[0], $body)],
+        new \DateTimeImmutable('2026-09-07T12:00:00-03:00')
+    );
+    $summary = $edition['articles'][0]['summary'];
+    assertTrue(mb_strlen($summary) <= 120, 'within the limit: ' . mb_strlen($summary));
+    assertTrue(str_ends_with($summary, '.'), 'ends at a sentence: ' . $summary);
+
+    $one = (new PlainEditor(12, 2, 60))->edit(
+        [plainItem('B', '2026-09-07T10:00:00-03:00', Catalog::topics()[0], str_repeat('palavra ', 40))],
+        new \DateTimeImmutable('2026-09-07T12:00:00-03:00')
+    )['articles'][0]['summary'];
+    assertTrue(str_ends_with($one, 'palavra…'), 'one long sentence ends on a whole word: ' . $one);
+});
+
+check('plain editor: drops feed boilerplate and bodies with nothing to say', function () {
+    $topic = Catalog::topics()[0];
+    $edition = (new PlainEditor(12, 5))->edit([
+        plainItem('Copom mantém a Selic', '2026-09-07T10:00:00-03:00', $topic,
+            'O comitê manteve a taxa em 15% pela quarta reunião seguida. The post Copom mantém a Selic appeared first on InfoMoney.'),
+        plainItem('Show HN: a thing', '2026-09-07T10:00:00-03:00', $topic, 'Comments'),
+        plainItem('Federal Reserve issues FOMC statement', '2026-09-07T10:00:00-03:00', $topic,
+            'Federal Reserve issues FOMC statement'),
+    ], new \DateTimeImmutable('2026-09-07T12:00:00-03:00'));
+    assertSame(['Copom mantém a Selic'], array_column($edition['articles'], 'title'));
+    assertSame('O comitê manteve a taxa em 15% pela quarta reunião seguida.', $edition['articles'][0]['summary']);
+});
+
+check('plain and model editors produce the same article shape', function () {
+    $article = (new PlainEditor(12, 2))->edit(
+        [plainItem('A', '2026-09-07T10:00:00-03:00', Catalog::topics()[0], 'Uma frase.')],
+        new \DateTimeImmutable('2026-09-07T12:00:00-03:00')
+    )['articles'][0];
+    assertSame(['topic', 'blurb', 'image', 'title', 'original_title', 'summary', 'link', 'feed', 'ts'],
+        array_keys($article));
+    assertSame('https://x.org/A', $article['link']);
+});
+
 // ── renderer ──────────────────────────────────────────────────────────────────
 
 function edicaoDeTeste(): array
@@ -579,6 +655,67 @@ check('bin/digest --estimate prints the cost table without a key', function () {
     exec($cmd, $out, $code);
     assertSame(0, $code, 'exit code (' . implode(' ', array_slice($out, 0, 3)) . ')');
     assertTrue(str_contains(implode("\n", $out), 'per edition'), 'cost table missing');
+});
+
+check('bin/digest builds an edition with no key and no model by default', function () {
+    $items = json_encode(['contract' => 1, 'items' => [['key' => 'a', 'kind' => 'article', 'title' => 'Título',
+        'body' => 'Uma frase inteira, longa o bastante para virar resumo.', 'ts' => '2026-09-28T00:00:00Z',
+        'meta' => ['topic' => 'saas', 'link' => 'https://x']]]]);
+    $cmd = sprintf('echo %s | env -u IODE_ANTHROPIC_API_KEY -u ANTHROPIC_API_KEY IODE_NEWS_ARCHIVE=%s php %s --json --no-archive 2>/dev/null',
+        escapeshellarg($items), escapeshellarg(tempArchive()), escapeshellarg(__DIR__ . '/../bin/digest'));
+    exec($cmd, $out, $code);
+    assertSame(0, $code, 'exit code');
+    $edition = json_decode(implode("\n", $out), true);
+    assertSame('Uma frase inteira, longa o bastante para virar resumo.',
+        $edition['articles'][0]['summary'] ?? null, 'plain summary');
+});
+
+/** A fresh archive directory: digest tests must never touch the real one. */
+function tempArchive(): string
+{
+    return sys_get_temp_dir() . '/news-test-archive-' . bin2hex(random_bytes(4));
+}
+
+/** Runs bin/digest with $stdin and $args; returns [exit code, output]. */
+function digest(string $stdin, string $args, string $archive): array
+{
+    $cmd = sprintf('echo %s | env -u IODE_ANTHROPIC_API_KEY IODE_NEWS_ARCHIVE=%s php %s %s 2>&1',
+        escapeshellarg($stdin), escapeshellarg($archive), escapeshellarg(__DIR__ . '/../bin/digest'), $args);
+    exec($cmd, $out, $code);
+    return [$code, implode("\n", $out)];
+}
+
+function threeItems(): string
+{
+    $item = fn (string $k) => ['key' => $k, 'kind' => 'article', 'title' => "T$k",
+        'body' => "Frase $k, com conteúdo bastante para o editor citar.",
+        'ts' => '2026-09-28T00:00:00Z', 'meta' => ['topic' => 'saas', 'link' => "https://x/$k"]];
+    return json_encode(['contract' => 1, 'items' => [$item('a'), $item('b'), $item('c')]]);
+}
+
+check('bin/digest rejects an unknown editor or option', function () {
+    assertSame(3, digest(threeItems(), '--editor=gpt --json', tempArchive())[0], '--editor=gpt');
+    assertSame(3, digest(threeItems(), '--bogus --json', tempArchive())[0], '--bogus');
+});
+
+check('bin/digest honors --cap and --topic-cap', function () {
+    [$code, $out] = digest(threeItems(), '--json --no-archive --cap=1 --topic-cap=5', tempArchive());
+    assertSame(0, $code, 'exit code');
+    assertSame(1, count(json_decode(substr($out, strpos($out, '{')), true)['articles']), 'articles');
+});
+
+check('bin/digest --no-archive writes nothing; --latest reads the archive', function () {
+    $dir = tempArchive();
+    digest(threeItems(), '--json --no-archive', $dir);
+    assertTrue(!is_dir($dir) || glob("$dir/*") === [], 'nothing archived');
+
+    (new Archive($dir))->save(['intro' => '', 'articles' => [['title' => 'kept', 'link' => 'https://k']]],
+        new \DateTimeImmutable('2026-12-06'));
+    [$code, $out] = digest('', '--latest', $dir);
+    assertSame(0, $code, 'exit code');
+    assertSame('kept', json_decode($out, true)['articles'][0]['title'] ?? null, 'latest edition');
+    array_map('unlink', glob("$dir/*") ?: []);
+    @rmdir($dir);
 });
 
 // --- evals/ -----------------------------------------------------------------

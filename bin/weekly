@@ -16,13 +16,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 env="${IODE_NEWS_ENV:-$HOME/.config/iode/news.env}"
-recipient="${IODE_NEWS_EMAIL:-}"
-
-# No address baked into the code: this repository is public, and a personal
-# email in a versioned file is an address harvested by spam bots within a week.
-# Whoever sends declares where to.
-if [[ -z "$recipient" && "${1:-}" != "--preview" ]]; then
-  echo "set IODE_NEWS_EMAIL to the edition recipient" >&2
+# plain (default): rules, no model, no cost. claude: the model editor, paid per edition.
+editor="${ISSACAR_EDITOR:-plain}"
+if [[ "$editor" != "plain" && "$editor" != "claude" ]]; then
+  echo "ISSACAR_EDITOR must be plain or claude, not '$editor'" >&2
   exit 3
 fi
 
@@ -39,13 +36,14 @@ if [[ "$perm" != "600" && "$perm" != "400" ]]; then
   exit 3
 fi
 
-# A preview sends nothing, so it only needs the model key. Demanding delivery
-# credentials just to render a local HTML file blocks someone on a step they do
-# not need to take yet.
-if [[ "${1:-}" == "--preview" ]]; then
+# A preview sends nothing, so it needs no delivery credentials; only the model
+# editor needs the model key.
+required=""
+if [[ "$editor" == "claude" ]]; then
   required="IODE_ANTHROPIC_API_KEY"
-else
-  required="IODE_ANTHROPIC_API_KEY IODE_TELEGRAM_TOKEN IODE_TELEGRAM_CHAT_ID IODE_SMTP_USER IODE_SMTP_PASS"
+fi
+if [[ "${1:-}" != "--preview" ]]; then
+  required="$required IODE_TELEGRAM_TOKEN IODE_TELEGRAM_CHAT_ID IODE_SMTP_USER IODE_SMTP_PASS"
 fi
 
 # Matches <value>, '<value>' and "<value>": the placeholders are quoted so the
@@ -70,6 +68,15 @@ set -a
 source "$env"
 set +a
 
+# No address baked into the code: this repository is public, and a personal
+# email in a versioned file is an address harvested by spam bots within a week.
+# Whoever sends declares where to — in the credentials file or the environment.
+recipient="${IODE_NEWS_EMAIL:-}"
+if [[ -z "$recipient" && "${1:-}" != "--preview" ]]; then
+  echo "set IODE_NEWS_EMAIL to the edition recipient" >&2
+  exit 3
+fi
+
 request=$(cat <<'JSON'
 {"contract":1,"project":"news","path":"","since":null,
  "config":{"cadence":"weekly",
@@ -89,7 +96,7 @@ if [[ "${1:-}" == "--preview" ]]; then
   # Saves the edition's data next to the HTML. Without it, any layout tweak
   # costs another model call to see the result — and the layout is the part you
   # touch ten times before it is right.
-  echo "$request" | "$root/bin/news" | "$root/bin/digest" --full --json > "$data"
+  echo "$request" | "$root/bin/news" | "$root/bin/digest" --editor="$editor" --full --json > "$data"
   "$root/bin/digest" --de-json="$data" < /dev/null > "$out"
 
   echo "preview at $out" >&2
@@ -98,4 +105,4 @@ if [[ "${1:-}" == "--preview" ]]; then
 fi
 
 echo "$request" | "$root/bin/news" | "$root/bin/digest" \
-  --full --email="$recipient" --telegram
+  --editor="$editor" --full --email="$recipient" --telegram

@@ -1,0 +1,19 @@
+# Run by cron on the server, never left up:
+#   docker compose run --rm issacar             # build and deliver
+#   docker compose run --rm issacar --preview   # build only
+# The server keeps news.env (mode 600) and data/ next to this file.
+name: issacar
+
+services:
+  issacar:
+    build: .
+    image: issacar:local
+    user: "${ISSACAR_UID:-1000}:${ISSACAR_UID:-1000}"  # owner of news.env and data/
+    environment:
+      ISSACAR_EDITOR: ${ISSACAR_EDITOR:-plain}
+    volumes:
+      - ./news.env:/run/issacar/news.env:ro
+      - ./data:/data
+    mem_limit: 256m
+    cpus: 0.5
+    profiles: [job]  # `docker compose up` never starts it; only `run` does

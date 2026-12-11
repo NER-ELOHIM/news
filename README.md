@@ -147,6 +147,30 @@ would mean putting the password on the wire in the clear.
 
 ---
 
+## Two editors
+
+| `--editor=` | picks by | summary | cost |
+|---|---|---|---|
+| `plain` (default) | rules: catalog order, newest first, same caps | the source's own opening sentences | **zero** |
+| `claude` | the model's judgment | rewritten in Portuguese | see below |
+
+[`src/PlainEditor.php`](src/PlainEditor.php) needs no key and no network: same
+input, same edition. The price is stated, not hidden: an English article stays
+in English, and nothing filters off-topic items the feed itself mixes in. Both
+editors implement [`Curator`](src/Curator.php) and build articles through
+[`Article`](src/Article.php), so archive, render and delivery see one shape.
+`bin/weekly` reads `ISSACAR_EDITOR` (default `plain`).
+
+## Deploy
+
+```sh
+# once, on the server: mkdir issacar && copy news.env there (chmod 600)
+ISSACAR_DEPLOY_HOST=user@host scripts/deploy.sh
+```
+
+Builds a one-shot container and installs a cron for Sundays 12:00 UTC. The
+edition archive stays on the server in `issacar/data/`.
+
 ## Cost
 
 `--estimate` computes it before you spend anything, from a real collection:
