@@ -295,82 +295,114 @@ final class Render
     }
 
     /**
-     * The edition as Telegram messages, in reading order. Articles with a
-     * picture go as a photo with the article as caption; the cover and the
-     * articles without one are packed into text messages between them.
+     * The edition as ONE Telegram message: masthead, headlines by section and
+     * the link to the full edition, whose card (cover picture, Instant View)
+     * Telegram shows above the text. Without the page, headlines link straight
+     * to the articles. Headlines that do not fit are counted, never cut.
      *
      * @param array{intro:string, articles:list<array<string,mixed>>} $edition
-     * @return list<TelegramMessage>
+     * @return list<TelegramMessage> always exactly one
      */
-    public static function telegram(array $edition, \DateTimeImmutable $date): array
+    public static function telegram(array $edition, \DateTimeImmutable $date, ?string $fullEdition): array
     {
-        $blocks = [sprintf(
+        $footer = $fullEdition !== null
+            ? sprintf('<a href="%s">Ler edição completa</a>', self::esc($fullEdition))
+            : '';
+        $text = sprintf(
             "<b>%s</b> — %s\n<i>%s</i>",
             self::esc(self::NOME),
             self::esc(self::longDate($date)),
             self::esc(self::LEMA)
-        )];
-        if ($edition['intro'] !== '') {
-            $blocks[] = '<i>' . self::esc($edition['intro']) . '</i>';
-        }
+        );
         if ($edition['articles'] === []) {
-            $blocks[] = 'Nada relevante o bastante no período.';
+            $text .= "\n\nNada relevante o bastante no período.";
         }
 
-        $messages = [];
-        $flush = static function () use (&$blocks, &$messages): void {
-            foreach ($blocks === [] ? [] : self::pack($blocks, Telegram::MAX_CHARS) as $text) {
-                $messages[] = TelegramMessage::text($text);
+        // The largest per-section cap that fits: every section gets its lead
+        // headlines before any section gets its tail.
+        $total = count($edition['articles']);
+        $body = '';
+        for ($cap = max(1, $total); $cap >= 1; $cap--) {
+            [$body, $shown] = self::headlines($edition['articles'], $cap, $fullEdition === null);
+            $more = $shown < $total ? sprintf("\n\n<i>+%d matérias na edição completa</i>", $total - $shown) : '';
+            if (mb_strlen($text . $body . $more . "\n\n" . $footer) <= Telegram::MAX_CHARS) {
+                break;
             }
-            $blocks = [];
-        };
+        }
+        $text .= $body . $more;
 
+        return [TelegramMessage::text($footer !== '' ? $text . "\n\n" . $footer : $text, $fullEdition)];
+    }
+
+    /**
+     * Headlines grouped by section, at most $cap per section.
+     *
+     * @param list<array<string,mixed>> $articles
+     * @return array{0:string, 1:int} text and how many headlines it shows
+     */
+    private static function headlines(array $articles, int $cap, bool $linked): array
+    {
+        $text = '';
+        $shown = 0;
+        $perTopic = [];
+        foreach ($articles as $m) {
+            $topic = (string) $m['topic'];
+            $perTopic[$topic] = ($perTopic[$topic] ?? 0) + 1;
+            if ($perTopic[$topic] > $cap) {
+                continue;
+            }
+            if ($perTopic[$topic] === 1) {
+                $text .= "\n\n<b>" . self::esc(Catalog::label($topic)) . '</b>';
+            }
+            $title = self::esc((string) $m['title']);
+            $link = (string) $m['link'];
+            $text .= "\n• " . ($linked && $link !== ''
+                ? sprintf('<a href="%s">%s</a>', self::esc($link), $title)
+                : $title);
+            $shown++;
+        }
+
+        return [$text, $shown];
+    }
+
+    /**
+     * The full edition as Telegraph nodes: intro, then per section a heading
+     * and per article its picture, linked title, summary and source. Every
+     * string is a text node, so feed content can never become markup.
+     *
+     * @param array{intro:string, articles:list<array<string,mixed>>} $edition
+     * @return list<array<string,mixed>>
+     */
+    public static function telegraph(array $edition): array
+    {
+        $nodes = [];
+        if (trim($edition['intro']) !== '') {
+            $nodes[] = ['tag' => 'blockquote', 'children' => [$edition['intro']]];
+        }
         $previousTopic = null;
         foreach ($edition['articles'] as $m) {
             $topic = (string) $m['topic'];
-            $heading = $topic !== $previousTopic ? '<b>' . self::esc(Catalog::label($topic)) . '</b>' : '';
-            $previousTopic = $topic;
-            $image = trim((string) ($m['image'] ?? ''));
-
-            if ($image === '') {
-                if ($heading !== '') {
-                    $blocks[] = $heading;
-                }
-                $blocks[] = self::telegramArticle($m, (string) $m['summary']);
-                continue;
+            if ($topic !== $previousTopic) {
+                $nodes[] = ['tag' => 'h3', 'children' => [Catalog::label($topic)]];
+                $previousTopic = $topic;
             }
-
-            $flush();
-            $frame = ($heading !== '' ? $heading . "\n" : '') . self::telegramArticle($m, '');
-            $room = Telegram::MAX_CAPTION - self::visibleLength($frame) - 2;
-            $messages[] = TelegramMessage::photo(
-                $image,
-                ($heading !== '' ? $heading . "\n" : '') . self::telegramArticle($m, Text::fit((string) $m['summary'], $room))
-            );
+            $image = trim((string) ($m['image'] ?? ''));
+            if ($image !== '') {
+                $nodes[] = ['tag' => 'figure', 'children' => [['tag' => 'img', 'attrs' => ['src' => $image]]]];
+            }
+            $title = (string) $m['title'];
+            $link = (string) $m['link'];
+            $nodes[] = ['tag' => 'h4', 'children' => [$link !== ''
+                ? ['tag' => 'a', 'attrs' => ['href' => $link], 'children' => [$title]]
+                : $title]];
+            $nodes[] = ['tag' => 'p', 'children' => [(string) $m['summary']]];
+            $source = self::domain((string) ($m['feed'] ?? ''));
+            if ($source !== '') {
+                $nodes[] = ['tag' => 'p', 'children' => [['tag' => 'em', 'children' => [$source]]]];
+            }
         }
-        $flush();
 
-        return $messages;
-    }
-
-    /** Linked title, summary, source domain. */
-    private static function telegramArticle(array $m, string $summary): string
-    {
-        $title = self::esc((string) $m['title']);
-        $link = (string) $m['link'];
-        $source = self::domain((string) ($m['feed'] ?? ''));
-
-        return implode("\n", array_filter([
-            $link !== '' ? sprintf('<a href="%s">%s</a>', self::esc($link), $title) : $title,
-            self::esc($summary),
-            $source !== '' ? '<i>' . self::esc($source) . '</i>' : '',
-        ], fn (string $line) => $line !== ''));
-    }
-
-    /** What the Bot API counts against a caption: the text without markup. */
-    private static function visibleLength(string $html): int
-    {
-        return mb_strlen(html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        return $nodes;
     }
 
     /**

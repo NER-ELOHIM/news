@@ -19,6 +19,18 @@ $responder = static function (array $corpo, int $status = 200): void {
     echo json_encode($corpo, JSON_UNESCAPED_UNICODE);
 };
 
+// Telegraph: /createPage. A title "recusar" is refused, like an oversized page.
+if ($caminho === '/createPage') {
+    if (getenv('IODE_FAKE_LOG') !== false) {
+        file_put_contents((string) getenv('IODE_FAKE_LOG'),
+            json_encode(['method' => 'createPage', 'params' => $_POST]) . "\n", FILE_APPEND);
+    }
+    $responder(($_POST['title'] ?? '') === 'recusar'
+        ? ['ok' => false, 'error' => 'CONTENT_TOO_BIG']
+        : ['ok' => true, 'result' => ['url' => 'https://telegra.ph/Issacar-12-13']]);
+    return;
+}
+
 // Telegram Bot API: /bot<token>/<method>. Each call is appended to IODE_FAKE_LOG.
 if (preg_match('#^/bot[^/]+/(\w+)$#', (string) $caminho, $m) === 1) {
     if (getenv('IODE_FAKE_LOG') !== false) {
