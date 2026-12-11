@@ -36,6 +36,7 @@ require __DIR__ . '/../src/Editor.php';
 require __DIR__ . '/../src/PlainEditor.php';
 require __DIR__ . '/../src/Render.php';
 require __DIR__ . '/../src/Telegram.php';
+require __DIR__ . '/../src/Telegraph.php';
 require __DIR__ . '/../src/Mailer.php';
 require __DIR__ . '/../src/Archive.php';
 
@@ -206,7 +207,6 @@ function main(array $argv): int
     }
 
     $html = Render::html($edition, $now);
-    $telegram = Render::telegram($edition, $now);
     $subject = Render::subject($edition, $now);
 
     $usage = $claude?->lastUsage();
@@ -235,11 +235,12 @@ function main(array $argv): int
 
     if (isset($opts['telegram'])) {
         try {
+            $telegram = Render::telegram($edition, $now, fullEditionPage($edition, $now));
             (new Telegram(
                 (string) getenv('IODE_TELEGRAM_TOKEN'),
                 (string) getenv('IODE_TELEGRAM_CHAT_ID'),
             ))->send($telegram);
-            fwrite(STDERR, sprintf("telegram sent in %d message(s)\n", count($telegram)));
+            fwrite(STDERR, "telegram sent in 1 message\n");
             $delivered = true;
         } catch (DeliveryError $e) {
             fwrite(STDERR, 'telegram failed: ' . $e->getMessage() . "\n");
@@ -421,4 +422,22 @@ function parseArgs(array $argv): array
     return $opts;
 }
 
-
+/**
+ * The full edition on telegra.ph, or null: without a token, or if the page is
+ * refused, the cover links each headline to its article instead.
+ *
+ * @param array{intro:string, articles:list<array<string,mixed>>} $edition
+ */
+function fullEditionPage(array $edition, \DateTimeImmutable $now): ?string
+{
+    $token = (string) getenv('IODE_TELEGRAPH_TOKEN');
+    if ($token === '' || $edition['articles'] === []) {
+        return null;
+    }
+    try {
+        return (new Telegraph($token))->publish(Render::subject($edition, $now), Render::telegraph($edition));
+    } catch (DeliveryError $e) {
+        fwrite(STDERR, 'telegraph failed, sending direct links: ' . $e->getMessage() . "\n");
+        return null;
+    }
+}

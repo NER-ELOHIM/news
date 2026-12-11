@@ -15,8 +15,6 @@ final class Telegram
 {
     /** Single-message limit of the Bot API. */
     public const MAX_CHARS = 4096;
-    /** Photo caption limit, counted on the visible text. */
-    public const MAX_CAPTION = 1024;
 
     public function __construct(
         private readonly string $token,
@@ -30,40 +28,24 @@ final class Telegram
     }
 
     /**
-     * Sends in order. A photo the API refuses (dead link, wrong type, too
-     * big) is sent again as text: one bad image never costs the article.
-     *
      * @param list<TelegramMessage> $messages
      * @throws DeliveryError
      */
     public function send(array $messages): void
     {
-        $sent = 0;
-        foreach ($messages as $message) {
-            if (trim($message->text) === '' && $message->photo === null) {
-                continue;
-            }
-            $common = [
+        foreach (array_values(array_filter($messages, fn (TelegramMessage $m) => trim($m->text) !== '')) as $i => $message) {
+            $this->call('sendMessage', [
                 'chat_id' => $this->chatId,
-                'parse_mode' => 'HTML',
-                'disable_notification' => $sent > 0, // only the first one pings
-            ];
-            if ($message->photo !== null) {
-                try {
-                    $this->call('sendPhoto', $common + ['photo' => $message->photo, 'caption' => $message->text]);
-                    $sent++;
-                    continue;
-                } catch (DeliveryError) {
-                    // falls through to text
-                }
-            }
-            $this->call('sendMessage', $common + [
                 'text' => $message->text,
-                // Link previews would turn a thirty-link edition into a reel
-                // of cards. The text already says what each one is.
-                'link_preview_options' => json_encode(['is_disabled' => true]),
+                'parse_mode' => 'HTML',
+                // With a page, its card (cover picture, Instant View) sits large
+                // above the text. Without one, previews of thirty links would
+                // turn the message into a reel of cards.
+                'link_preview_options' => json_encode($message->preview !== null
+                    ? ['url' => $message->preview, 'prefer_large_media' => true, 'show_above_text' => true]
+                    : ['is_disabled' => true]),
+                'disable_notification' => $i > 0, // only the first one pings
             ]);
-            $sent++;
         }
     }
 
@@ -107,21 +89,16 @@ final class Telegram
     }
 }
 
-/** One Bot API message: text, or a photo whose caption is the text. */
+/** One Bot API message, optionally with the page whose card is shown above it. */
 final class TelegramMessage
 {
-    private function __construct(public readonly string $text, public readonly ?string $photo)
+    private function __construct(public readonly string $text, public readonly ?string $preview)
     {
     }
 
-    public static function text(string $html): self
+    public static function text(string $html, ?string $preview = null): self
     {
-        return new self($html, null);
-    }
-
-    public static function photo(string $url, string $caption): self
-    {
-        return new self($caption, $url);
+        return new self($html, $preview);
     }
 }
 

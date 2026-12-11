@@ -28,6 +28,7 @@ require __DIR__ . '/../src/Render.php';
 require __DIR__ . '/../src/Text.php';
 require __DIR__ . '/../src/Images.php';
 require __DIR__ . '/../src/Telegram.php';
+require __DIR__ . '/../src/Telegraph.php';
 require __DIR__ . '/../src/Archive.php';
 require __DIR__ . '/../evals/Scorers.php';
 
@@ -626,54 +627,92 @@ check('an empty edition renders HTML that explains itself', function () {
     assertTrue(str_contains($html, '0 matérias'), 'a contagem deveria aparecer');
 });
 
-check('the Telegram text fits the Bot API limit', function () {
-    $edicao = edicaoDeTeste();
-    for ($i = 0; $i < 60; $i++) {
-        $edicao['articles'][] = ['topic' => 'saas', 'title' => "Materia $i", 'original_title' => '',
-            'summary' => str_repeat('Frase de resumo com tamanho realista. ', 4),
-            'link' => "https://exemplo.org/$i", 'feed' => 'https://f.org/f', 'ts' => '2026-09-07T10:00:00-03:00'];
+/** A long edition: the cover must still be one message. */
+function longEdition(): array
+{
+    $edition = ['intro' => 'O fio da semana.', 'articles' => []];
+    foreach (['markets', 'engineering'] as $topic) {
+        for ($i = 0; $i < 40; $i++) {
+            $edition['articles'][] = ['topic' => $topic, 'title' => "Matéria $topic $i " . str_repeat('palavra ', 10),
+                'summary' => 'Resumo.', 'link' => "https://ex.org/$topic/$i", 'feed' => 'https://www.ex.org/feed',
+                'image' => $i === 0 ? "https://ex.org/$topic.jpg" : ''];
+        }
     }
-    $msgs = Render::telegram($edicao, new \DateTimeImmutable('2026-09-07T08:00:00-03:00'));
-    assertTrue(count($msgs) > 1, 'uma edição longa deveria ser fatiada');
-    foreach ($msgs as $m) {
-        assertTrue(mb_strlen($m->text) <= Telegram::MAX_CHARS, 'mensagem de ' . mb_strlen($m->text) . ' passa do limite');
-        // Fatiar no meio de uma tag produz HTML inválido e a API recusa tudo.
-        assertSame(substr_count($m->text, '<a href'), substr_count($m->text, '</a>'), 'âncora cortada ao meio');
+    return $edition;
+}
+
+check('Telegram: the edition is ONE message: cover, headlines by section, read-more link', function () {
+    $date = new \DateTimeImmutable('2026-12-13T09:00:00-03:00');
+    $msgs = Render::telegram(longEdition(), $date, 'https://telegra.ph/Issacar-12-13');
+    assertSame(1, count($msgs), 'one dispatch');
+    $m = $msgs[0];
+    assertTrue(mb_strlen($m->text) <= Telegram::MAX_CHARS, 'over the Bot API limit: ' . mb_strlen($m->text));
+    assertSame('https://telegra.ph/Issacar-12-13', $m->preview, 'the preview is the full edition');
+    assertTrue(str_contains($m->text, '<a href="https://telegra.ph/Issacar-12-13">Ler edição completa</a>'), 'read more');
+    assertTrue(strpos($m->text, Catalog::label('markets')) < strpos($m->text, Catalog::label('engineering')), 'sections in order');
+    assertTrue(str_contains($m->text, 'matérias na edição completa'), 'overflow is counted, not cut mid-tag');
+    assertSame(substr_count($m->text, '<a '), substr_count($m->text, '</a>'), 'no anchor cut in half');
+});
+
+check('Telegram: without the full edition, still ONE message, headlines link to the articles', function () {
+    $msgs = Render::telegram(edicaoDeTeste(), new \DateTimeImmutable('2026-09-07T08:00:00-03:00'), null);
+    assertSame(1, count($msgs), 'one dispatch');
+    assertSame(null, $msgs[0]->preview, 'no preview to show');
+    assertTrue(str_contains($msgs[0]->text, '<a href="https://exemplo.org/a?x=1&amp;y=2">'), 'linked, escaped headline');
+});
+
+check('Telegraph page: sections, then picture, linked title, summary and source per article', function () {
+    $nodes = Render::telegraph(['intro' => 'Fio <b>da</b> semana.', 'articles' => [
+        ['topic' => 'markets', 'title' => 'Copom <mantém>', 'summary' => 'A taxa ficou.', 'link' => 'https://a.org/1',
+         'feed' => 'https://www.a.org/feed', 'image' => 'https://a.org/i.jpg'],
+        ['topic' => 'engineering', 'title' => 'Kernel', 'summary' => 'Novo.', 'link' => 'https://b.org/2',
+         'feed' => 'https://b.org/feed', 'image' => ''],
+    ]]);
+    $json = json_encode($nodes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    assertSame('blockquote', $nodes[0]['tag'], 'intro first');
+    assertTrue(str_contains($json, '"children":["Fio <b>da</b> semana."]'), 'intro is text, never markup');
+    assertTrue(str_contains($json, '{"tag":"h3","children":["' . Catalog::label('markets') . '"]}'), 'section');
+    assertTrue(str_contains($json, '{"tag":"figure","children":[{"tag":"img","attrs":{"src":"https://a.org/i.jpg"}}]}'), 'picture');
+    assertTrue(str_contains($json, '{"tag":"a","attrs":{"href":"https://a.org/1"},"children":["Copom <mantém>"]}'), 'linked title');
+    assertTrue(!str_contains($json, '"src":""'), 'no empty picture');
+});
+
+check('Telegraph: publishes the page and returns its URL; a refusal is an error', function () {
+    $log = tempnam(sys_get_temp_dir(), 'tp');
+    [$base, $parar] = subirFakeApi(null, ['IODE_FAKE_LOG' => $log]);
+    try {
+        $url = (new Telegraph('TOKEN', 5, $base))->publish('Issacar — 13/12', [['tag' => 'p', 'children' => ['x']]]);
+        assertSame('https://telegra.ph/Issacar-12-13', $url, 'url');
+        $call = json_decode(trim((string) file_get_contents($log)), true);
+        assertSame('createPage', $call['method'], 'method');
+        assertSame('TOKEN', $call['params']['access_token'], 'token');
+        assertSame([['tag' => 'p', 'children' => ['x']]], json_decode($call['params']['content'], true), 'content');
+
+        $threw = false;
+        try {
+            (new Telegraph('TOKEN', 5, $base))->publish('recusar', [['tag' => 'p', 'children' => ['x']]]);
+        } catch (DeliveryError $e) {
+            $threw = str_contains($e->getMessage(), 'CONTENT_TOO_BIG') && !str_contains($e->getMessage(), 'TOKEN');
+        }
+        assertTrue($threw, 'refusal must throw, without the token');
+    } finally {
+        $parar();
+        @unlink($log);
     }
 });
 
-check('Telegram: an article with an image becomes a photo with a caption, in reading order', function () {
-    $long = str_repeat('Uma frase com algum conteúdo relevante. ', 60);
-    $edition = ['intro' => '', 'articles' => [
-        ['topic' => 'markets', 'title' => 'Sem foto', 'summary' => 'Texto.', 'link' => 'https://a.org/1',
-         'feed' => 'https://a.org/feed', 'image' => ''],
-        ['topic' => 'markets', 'title' => 'Com <foto>', 'summary' => $long, 'link' => 'https://b.org/2',
-         'feed' => 'https://www.b.org/feed', 'image' => 'https://b.org/i.jpg'],
-        ['topic' => 'saas', 'title' => 'Depois', 'summary' => 'Fim.', 'link' => 'https://c.org/3',
-         'feed' => 'https://c.org/feed', 'image' => ''],
-    ]];
-    $msgs = Render::telegram($edition, new \DateTimeImmutable('2026-09-07T08:00:00-03:00'));
-    assertSame([null, 'https://b.org/i.jpg', null], array_map(fn ($m) => $m->photo, $msgs), 'order and kinds');
-    $caption = $msgs[1]->text;
-    assertTrue(mb_strlen(strip_tags($caption)) <= Telegram::MAX_CAPTION, 'caption over the limit');
-    assertTrue(str_contains($caption, '<a href="https://b.org/2">Com &lt;foto&gt;</a>'), 'escaped linked title');
-    assertTrue(str_contains($caption, 'b.org'), 'source domain');
-    assertTrue(str_contains($msgs[0]->text, 'Sem foto') && str_contains($msgs[2]->text, 'Depois'), 'text around');
-});
-
-check('Telegram: a refused photo falls back to text, and only the first message pings', function () {
+check('Telegram: one message, one ping, large preview above the text when there is a page', function () {
     $log = tempnam(sys_get_temp_dir(), 'tg');
     [$base, $parar] = subirFakeApi(null, ['IODE_FAKE_LOG' => $log]);
     try {
-        (new Telegram('T', '42', 5, $base))->send([
-            TelegramMessage::text('<b>Capa</b>'),
-            TelegramMessage::photo('https://x.org/quebrada.jpg', '<b>Legenda</b>'),
-            TelegramMessage::photo('https://x.org/boa.jpg', 'Outra'),
-        ]);
+        (new Telegram('T', '42', 5, $base))->send([TelegramMessage::text('<b>Capa</b>', 'https://telegra.ph/x')]);
+        (new Telegram('T', '42', 5, $base))->send([TelegramMessage::text('<b>Sem página</b>')]);
         $calls = array_map(fn ($l) => json_decode($l, true), array_filter(explode("\n", (string) file_get_contents($log))));
-        assertSame(['sendMessage', 'sendPhoto', 'sendMessage', 'sendPhoto'], array_column($calls, 'method'), 'calls');
-        assertSame('<b>Legenda</b>', $calls[2]['params']['text'], 'fallback carries the caption');
-        assertSame(['0', '1', '1', '1'], array_column(array_column($calls, 'params'), 'disable_notification'), 'pings');
+        assertSame(['sendMessage', 'sendMessage'], array_column($calls, 'method'), 'calls');
+        assertSame(['url' => 'https://telegra.ph/x', 'prefer_large_media' => true, 'show_above_text' => true],
+            json_decode($calls[0]['params']['link_preview_options'], true), 'large preview');
+        assertSame(['is_disabled' => true], json_decode($calls[1]['params']['link_preview_options'], true), 'no preview');
+        assertSame('0', $calls[0]['params']['disable_notification'], 'it pings');
     } finally {
         $parar();
         @unlink($log);
