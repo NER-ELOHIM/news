@@ -19,6 +19,20 @@ $responder = static function (array $corpo, int $status = 200): void {
     echo json_encode($corpo, JSON_UNESCAPED_UNICODE);
 };
 
+// Telegram Bot API: /bot<token>/<method>. Each call is appended to IODE_FAKE_LOG.
+if (preg_match('#^/bot[^/]+/(\w+)$#', (string) $caminho, $m) === 1) {
+    if (getenv('IODE_FAKE_LOG') !== false) {
+        file_put_contents((string) getenv('IODE_FAKE_LOG'),
+            json_encode(['method' => $m[1], 'params' => $_POST]) . "\n", FILE_APPEND);
+    }
+    if ($m[1] === 'sendPhoto' && str_contains((string) ($_POST['photo'] ?? ''), 'quebrada')) {
+        $responder(['ok' => false, 'description' => 'Bad Request: wrong type of the web page content'], 400);
+    } else {
+        $responder(['ok' => true, 'result' => ['message_id' => 1]]);
+    }
+    return;
+}
+
 switch ($caminho) {
     case '/recusa':
         $responder([

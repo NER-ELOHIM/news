@@ -182,7 +182,7 @@ final class Feed
                 if ($medium !== '' && $medium !== 'image') {
                     continue;
                 }
-                if ($url = self::imageUrl((string) ($c['url'] ?? ''))) {
+                if ($url = Images::https((string) ($c['url'] ?? ''))) {
                     return $url;
                 }
             }
@@ -190,27 +190,16 @@ final class Feed
 
         foreach ($node->enclosure ?? [] as $e) {
             if (str_starts_with((string) ($e['type'] ?? ''), 'image/')
-                && $url = self::imageUrl((string) ($e['url'] ?? ''))) {
+                && $url = Images::https((string) ($e['url'] ?? ''))) {
                 return $url;
             }
         }
 
         if (preg_match('/<img[^>]+src=["\']([^"\']+)["\']/i', $html, $m)) {
-            return self::imageUrl(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            return Images::https(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         }
 
         return '';
-    }
-
-    /**
-     * HTTPS only. An HTTP image inside an email triggers a mixed-content
-     * warning in some clients, and an illustration is not worth that.
-     */
-    private static function imageUrl(string $url): string
-    {
-        $url = trim($url);
-
-        return str_starts_with(strtolower($url), 'https://') ? $url : '';
     }
 
     /** Feed descriptions almost always carry HTML. This flattens them to text. */

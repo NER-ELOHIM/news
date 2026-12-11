@@ -25,6 +25,8 @@ require __DIR__ . '/../src/Contract.php';
 require __DIR__ . '/../src/Catalog.php';
 require __DIR__ . '/../src/Entry.php';
 require __DIR__ . '/../src/Feed.php';
+require __DIR__ . '/../src/Text.php';
+require __DIR__ . '/../src/Images.php';
 require __DIR__ . '/../src/Fetcher.php';
 require __DIR__ . '/../src/Prefilter.php';
 require __DIR__ . '/../src/Claude.php';
@@ -60,6 +62,7 @@ OPTIONS
   --editor=NAME      plain (default: rules, free) | claude (model, paid)
   --model=ID         Anthropic model for --editor=claude (default claude-opus-5)
   --no-archive       do not keep this edition in the archive
+  --no-images        do not fetch og:image for articles without a feed image
   --latest           print the latest archived edition as JSON and exit
   -h, --help         this help
 
@@ -80,7 +83,7 @@ ENVIRONMENT
 TXT;
 
 /** Options that take no value. --dry-run is accepted and ignored: not sending is the default. */
-const FLAGS = ['help', 'telegram', 'json', 'estimate', 'dry-run', 'full', 'no-archive', 'latest'];
+const FLAGS = ['help', 'telegram', 'json', 'estimate', 'dry-run', 'full', 'no-archive', 'latest', 'no-images'];
 /** Options written --name=value. */
 const VALUED = ['email', 'de-json', 'rate', 'cadence', 'model', 'cap', 'topic-cap', 'editor'];
 
@@ -182,6 +185,10 @@ function main(array $argv): int
             return 3;
         }
         $edition = $editor->edit($items, $now);
+        if (!isset($opts['no-images'])) {
+            // Before archive and render: email, Telegram and archive get the same pictures.
+            $edition = Images::default()->fill($edition);
+        }
     } catch (ClaudeError $e) {
         fwrite(STDERR, 'edition failed: ' . $e->getMessage() . "\n");
         return 1;

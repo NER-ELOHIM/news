@@ -295,46 +295,82 @@ final class Render
     }
 
     /**
-     * Texto para o Telegram, em parse_mode HTML.
+     * The edition as Telegram messages, in reading order. Articles with a
+     * picture go as a photo with the article as caption; the cover and the
+     * articles without one are packed into text messages between them.
      *
      * @param array{intro:string, articles:list<array<string,mixed>>} $edition
-     * @return list<string> uma ou mais mensagens, já dentro do limite da Bot API
+     * @return list<TelegramMessage>
      */
     public static function telegram(array $edition, \DateTimeImmutable $date): array
     {
-        $parts = [sprintf(
+        $blocks = [sprintf(
             "<b>%s</b> — %s\n<i>%s</i>",
             self::esc(self::NOME),
             self::esc(self::longDate($date)),
             self::esc(self::LEMA)
         )];
-
         if ($edition['intro'] !== '') {
-            $parts[] = '<i>' . self::esc($edition['intro']) . '</i>';
+            $blocks[] = '<i>' . self::esc($edition['intro']) . '</i>';
+        }
+        if ($edition['articles'] === []) {
+            $blocks[] = 'Nada relevante o bastante no período.';
         }
 
-        if ($edition['articles'] === []) {
-            $parts[] = 'Nada relevante o bastante no período.';
-        }
+        $messages = [];
+        $flush = static function () use (&$blocks, &$messages): void {
+            foreach ($blocks === [] ? [] : self::pack($blocks, Telegram::MAX_CHARS) as $text) {
+                $messages[] = TelegramMessage::text($text);
+            }
+            $blocks = [];
+        };
 
         $previousTopic = null;
         foreach ($edition['articles'] as $m) {
             $topic = (string) $m['topic'];
-            if ($topic !== $previousTopic) {
-                $parts[] = '<b>' . self::esc(Catalog::label($topic)) . '</b>';
-                $previousTopic = $topic;
+            $heading = $topic !== $previousTopic ? '<b>' . self::esc(Catalog::label($topic)) . '</b>' : '';
+            $previousTopic = $topic;
+            $image = trim((string) ($m['image'] ?? ''));
+
+            if ($image === '') {
+                if ($heading !== '') {
+                    $blocks[] = $heading;
+                }
+                $blocks[] = self::telegramArticle($m, (string) $m['summary']);
+                continue;
             }
 
-            $title = self::esc((string) $m['title']);
-            $link = (string) $m['link'];
-            $parts[] = sprintf(
-                "%s\n%s",
-                $link !== '' ? sprintf('<a href="%s">%s</a>', self::esc($link), $title) : $title,
-                self::esc((string) $m['summary'])
+            $flush();
+            $frame = ($heading !== '' ? $heading . "\n" : '') . self::telegramArticle($m, '');
+            $room = Telegram::MAX_CAPTION - self::visibleLength($frame) - 2;
+            $messages[] = TelegramMessage::photo(
+                $image,
+                ($heading !== '' ? $heading . "\n" : '') . self::telegramArticle($m, Text::fit((string) $m['summary'], $room))
             );
         }
+        $flush();
 
-        return self::pack($parts, Telegram::MAX_CHARS);
+        return $messages;
+    }
+
+    /** Linked title, summary, source domain. */
+    private static function telegramArticle(array $m, string $summary): string
+    {
+        $title = self::esc((string) $m['title']);
+        $link = (string) $m['link'];
+        $source = self::domain((string) ($m['feed'] ?? ''));
+
+        return implode("\n", array_filter([
+            $link !== '' ? sprintf('<a href="%s">%s</a>', self::esc($link), $title) : $title,
+            self::esc($summary),
+            $source !== '' ? '<i>' . self::esc($source) . '</i>' : '',
+        ], fn (string $line) => $line !== ''));
+    }
+
+    /** What the Bot API counts against a caption: the text without markup. */
+    private static function visibleLength(string $html): int
+    {
+        return mb_strlen(html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
     }
 
     /**

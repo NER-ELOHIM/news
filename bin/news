@@ -23,6 +23,7 @@ require __DIR__ . '/../src/Contract.php';
 require __DIR__ . '/../src/Catalog.php';
 require __DIR__ . '/../src/Entry.php';
 require __DIR__ . '/../src/Feed.php';
+require __DIR__ . '/../src/Images.php';
 require __DIR__ . '/../src/Fetcher.php';
 require __DIR__ . '/../src/Prefilter.php';
 
