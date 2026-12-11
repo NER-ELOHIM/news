@@ -10,6 +10,6 @@ cron="0 12 * * 0 cd ~/$dir && docker compose run --rm issacar >> ~/$dir/weekly.l
 cd "$(dirname "$0")/.."
 ssh "$host" "mkdir -p $dir/data"
 rsync -a --delete-after Dockerfile .dockerignore compose.yaml bin src "$host:$dir/"
-ssh "$host" "cd $dir && test -f news.env && docker compose build --quiet \
+ssh "$host" "cd $dir && test -f news.env && docker compose --profile job build --quiet \
   && (crontab -l 2>/dev/null | grep -v 'docker compose run --rm issacar'; echo '$cron') | crontab -"
 echo "deployed to $host:$dir; cron: $cron"
